@@ -93,6 +93,10 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
       accountType: z.enum(['WHATSAPP_BUSINESS_APP_COEXISTENCE', 'WHATSAPP_BUSINESS_PLATFORM', 'WHATSAPP_MESSENGER_PERSONAL']).default('WHATSAPP_BUSINESS_APP_COEXISTENCE'),
       displayName: z.string().trim().max(80).optional(),
     }).parse(req.body ?? {});
+    if (body.accountType === 'WHATSAPP_BUSINESS_APP_COEXISTENCE' &&
+        (env.META_APP_ID === 'not-configured' || env.META_EMBEDDED_SIGNUP_CONFIG_ID === 'not-configured')) {
+      return reply.code(503).send({ error: 'META_NOT_CONFIGURED', messageAr: 'إعدادات Meta غير مكتملة: أضف META_APP_ID وMETA_EMBEDDED_SIGNUP_CONFIG_ID في Railway أولًا.' });
+    }
     return withTenant(pool, a.tenantId, async (c) => {
       const initial = initialStatusFor(body.accountType);
       const conn = (await c.query(

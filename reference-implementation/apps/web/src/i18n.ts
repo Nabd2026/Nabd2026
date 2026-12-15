@@ -6,7 +6,7 @@ const D = {
   app: ['نبض', 'NABD'], login: ['تسجيل الدخول', 'Sign in'], email: ['البريد الإلكتروني', 'Email'], password: ['كلمة المرور', 'Password'], invalid: ['بيانات الدخول غير صحيحة', 'Invalid credentials'], logout: ['خروج', 'Sign out'],
   overview: ['نظرة عامة', 'Overview'], live: ['البطاقات المباشرة', 'Live cards'], conversations: ['المحادثات', 'Conversations'], rules: ['القواعد', 'Rules'], radar: ['الرادار الذكي', 'Smart Radar'],
   outbound: ['الموافقات', 'Approvals'], connections: ['الحسابات', 'Accounts'], settings: ['الإعدادات', 'Settings'], system: ['المراقبة', 'System'],
-  connect: ['ربط واتساب للأعمال عبر QR', 'Connect WhatsApp Business via QR'], connecting: ['جارٍ الربط…', 'Connecting…'],
+  connect: ['ربط واتساب للأعمال عبر QR', 'Connect WhatsApp Business via QR'], connecting: ['جارٍ الربط…', 'Connecting…'], metaNotConfigured: ['إعدادات Meta غير مكتملة. أضف META_APP_ID وMETA_EMBEDDED_SIGNUP_CONFIG_ID في Railway ثم أعد المحاولة.', 'Meta is not configured. Add META_APP_ID and META_EMBEDDED_SIGNUP_CONFIG_ID in Railway, then try again.'],
   qrHint: ['سيعرض لك Meta رمز QR داخل نافذة رسمية: امسحه من تطبيق WhatsApp Business على هاتفك. لا نطلب رمز تحقق (OTP) أبدًا.', 'Meta will show a QR code in an official window: scan it from the WhatsApp Business app on your phone. We never ask for an OTP.'],
   handle: ['تمت المعالجة', 'Mark handled'], empty: ['لا توجد بيانات بعد', 'Nothing here yet'], loading: ['جارٍ التحميل…', 'Loading…'], failed: ['تعذّر التنفيذ', 'Action failed'],
   days: ['الأيام', 'Days'], inbound: ['رسائل واردة', 'Inbound'], cards: ['البطاقات', 'Cards'], openCards: ['مفتوحة', 'Open'], hot: ['عالية/حرجة', 'High/Critical'], p50: ['وسيط زمن المعالجة (د)', 'Median handling (min)'],

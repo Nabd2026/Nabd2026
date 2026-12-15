@@ -29,8 +29,8 @@ export function ConnectWhatsApp({ locale }: { locale: Locale }) {
   async function start() {
     setBusy(true); setMsg(null);
     try {
-      const created = await api<{ attemptId: string; launch: Launch; messageAr?: string }>('/api/v1/whatsapp/connections', { method: 'POST', body: { accountType: 'WHATSAPP_BUSINESS_APP_COEXISTENCE' } });
-      if (!created.ok || !created.data.launch) { setMsg(created.data.messageAr ?? 'error'); return; }
+      const created = await api<{ attemptId?: string; launch?: Launch; messageAr?: string; error?: string }>('/api/v1/whatsapp/connections', { method: 'POST', body: { accountType: 'WHATSAPP_BUSINESS_APP_COEXISTENCE' } });
+      if (!created.ok || !created.data.launch) { setMsg(created.data.error === 'META_NOT_CONFIGURED' ? t(locale, 'metaNotConfigured') : (created.data.messageAr ?? t(locale, 'failed'))); return; }
       const { launch, attemptId } = created.data;
       await loadSdk(launch.appId, launch.graphVersion);
 
@@ -52,8 +52,8 @@ export function ConnectWhatsApp({ locale }: { locale: Locale }) {
       window.removeEventListener('message', onMessage);
 
       const done = await api<{ ok: boolean; reason?: string; messageAr?: string }>('/api/v1/whatsapp/embedded-signup/complete', { method: 'POST', body: { attemptId, code, signupEvent } });
-      setMsg(done.data.ok ? null : (done.data.messageAr ?? done.data.reason ?? 'error'));
-    } catch { setMsg('error'); } finally { setBusy(false); void refresh(); }
+      setMsg(done.data.ok ? null : (done.data.messageAr ?? done.data.reason ?? t(locale, 'failed')));
+    } catch { setMsg(t(locale, 'failed')); } finally { setBusy(false); void refresh(); }
   }
 
   return (
