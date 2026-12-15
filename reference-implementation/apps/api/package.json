@@ -11,6 +11,7 @@
   "dependencies": {
     "@fastify/helmet": "^13.0.0",
     "@fastify/rate-limit": "^10.0.0",
+    "@fastify/static": "^8.2.0",
     "@nabd/core": "*",
     "@nabd/db": "*",
     "fastify": "^5.0.0",

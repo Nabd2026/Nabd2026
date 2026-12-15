@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -27,6 +30,8 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   });
   await app.register(helmet);
   await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
+  const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  await app.register(fastifyStatic, { root: webRoot, wildcard: false });
   const auth = createAuth(pool);
   const authed = [auth.authenticate, csrfGuard];
 
@@ -161,5 +166,6 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
 
   registerDashboardRoutes(app, { pool, keyring: deps.keyring, ai: deps.ai ?? null }, auth.authenticate);
   registerAdminRoutes(app, { pool, keyring: deps.keyring, graph: deps.graph }, auth.authenticate);
+  app.get('/*', async (_req, reply) => reply.sendFile('index.html'));
   return app;
 }
