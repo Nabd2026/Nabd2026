@@ -14,7 +14,10 @@ const block = (table: string): string => {
 };
 /** IN-list of `<column> text … CHECK (<column> IN (...))` inside ONE table definition. */
 const checkList = (table: string, column: string): string[] => {
-  const m = new RegExp(`\\b${column}\\s+text[^,]*?CHECK\\s*\\(\\s*${column}\\s+IN\\s*\\(([^)]*)\\)`, 's').exec(block(table));
+  const latest = table === 'whatsapp_connections'
+    ? new RegExp(`ADD CONSTRAINT\\s+whatsapp_connections_${column}_check\\s+CHECK\\s*\\(\\s*${column}\\s+IN\\s*\\(([^)]*)\\)`, 's').exec(sql)
+    : null;
+  const m = latest ?? new RegExp(`\\b${column}\\s+text[^,]*?CHECK\\s*\\(\\s*${column}\\s+IN\\s*\\(([^)]*)\\)`, 's').exec(block(table));
   assert.ok(m, `no CHECK list for ${table}.${column}`);
   return [...m[1]!.matchAll(/'([^']+)'/g)].map((x) => x[1]!);
 };

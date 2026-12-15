@@ -9,7 +9,7 @@ import { authOf, csrfGuard, need } from './auth.ts';
 import { audit } from './routes-dashboard.ts';
 
 type Pre = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
-export type AdminDeps = { pool: Pool; keyring: Keyring; graph: GraphClient };
+export type AdminDeps = { pool: Pool; keyring: Keyring; graph: GraphClient; metaConfigured: boolean };
 const ROLE = z.enum(['ADMIN', 'OPERATOR', 'VIEWER']);
 const IDENT = `
   LEFT JOIN LATERAL (SELECT value FROM contact_identities WHERE contact_id = ct.id AND kind = 'PHONE' ORDER BY first_seen_at DESC LIMIT 1) ph ON true
@@ -23,10 +23,11 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps, authe
 
   /* ───────── Meta templates (only APPROVED is sendable) ───────── */
   app.post('/api/v1/whatsapp/connections/:id/templates/sync', { preHandler: write('connections:manage'), config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (!deps.metaConfigured) return reply.code(503).send({ error: 'META_NOT_CONFIGURED' });
     const a = authOf(req);
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
-    const row = (await withTenant(pool, a.tenantId, (c) => c.query('SELECT waba_id, status, access_token_enc FROM whatsapp_connections WHERE id = $1', [id]))).rows[0];
-    if (!row || !row.waba_id || !row.access_token_enc || !['ACTIVE', 'VERIFYING', 'DEGRADED'].includes(row.status)) return reply.code(409).send({ error: 'CONNECTION_NOT_READY' });
+    const row = (await withTenant(pool, a.tenantId, (c) => c.query('SELECT account_type, waba_id, status, access_token_enc FROM whatsapp_connections WHERE id = $1', [id]))).rows[0];
+    if (!row || !['WHATSAPP_BUSINESS_APP_COEXISTENCE', 'WHATSAPP_BUSINESS_PLATFORM'].includes(row.account_type) || !row.waba_id || !row.access_token_enc || !['ACTIVE', 'VERIFYING', 'DEGRADED'].includes(row.status)) return reply.code(409).send({ error: 'CONNECTION_NOT_READY' });
     let token: string;
     try { token = decryptSecret(row.access_token_enc as Envelope, keyring, `tenant:${a.tenantId}:connection:${id}:access_token`); } catch { return reply.code(409).send({ error: 'TOKEN_UNREADABLE' }); }
     try {
