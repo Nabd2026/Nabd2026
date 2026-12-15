@@ -47,6 +47,17 @@ test('personal Messenger is born UNSUPPORTED and can never transition or activat
   assert.equal(!ev.ok && ev.missing.includes('UNSUPPORTED_ACCOUNT_TYPE'), true);
 });
 
+test('linked-device QR has its own pairing lifecycle and cannot satisfy Meta activation', () => {
+  assert.equal(initialStatusFor('WHATSAPP_LINKED_DEVICE'), 'LINKED_DEVICE_CONNECTING');
+  assert.equal(canTransition('LINKED_DEVICE_CONNECTING', 'LINKED_DEVICE_QR_PENDING'), true);
+  assert.equal(canTransition('LINKED_DEVICE_QR_PENDING', 'LINKED_DEVICE_CONNECTED'), true);
+  assert.equal(canTransition('LINKED_DEVICE_CONNECTED', 'DEGRADED'), true);
+  assert.equal(canTransition('LINKED_DEVICE_CONNECTED', 'DISCONNECTED'), true);
+  assert.equal(canTransition('LINKED_DEVICE_CONNECTED', 'ACTIVE'), false);
+  const evidence = evaluateActivation({ ...full, accountType: 'WHATSAPP_LINKED_DEVICE' }, now);
+  assert.equal(!evidence.ok && evidence.missing.includes('UNSUPPORTED_ACCOUNT_TYPE'), true);
+});
+
 test('terminal outcomes are really terminal; offboarding/reconnect lifecycle is modelled', () => {
   for (const s of ['NOT_ELIGIBLE', 'OFFICIAL_QR_NOT_AVAILABLE', 'CANCELLED', 'EXPIRED', 'DISCONNECTED'] as const) {
     for (const to of CONNECTION_STATUSES) assert.equal(canTransition(s, to), false, `${s} -> ${to}`);

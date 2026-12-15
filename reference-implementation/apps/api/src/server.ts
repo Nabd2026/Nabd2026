@@ -6,24 +6,27 @@ import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import QRCode from 'qrcode';
 import {
   ForbiddenError, WEBHOOK_MAX_BYTES, applyTransition, can, completeEmbeddedSignup, ingestWebhook, initialStatusFor, maskIdentity, redactPII,
   verifyWebhookChallenge, type GraphClient, type Keyring, type ProviderRouter,
 } from '@nabd/core';
 import { authOf, createAuth, csrfGuard, need, sessionCookie } from './auth.ts';
+import { LinkedDeviceManager } from './linked-devices.ts';
 import { registerAdminRoutes } from './routes-admin.ts';
 import { registerDashboardRoutes } from './routes-dashboard.ts';
 import type { Env } from './env.ts';
 import { PgConnectionRepo, PgIngestStore, withTenant, type Pool } from '@nabd/db';
 
-export type ApiDeps = { env: Env; pool: Pool; redis?: { ping(): Promise<string> } | undefined; graph: GraphClient; keyring: Keyring; ai?: ProviderRouter | null };
+export type ApiDeps = { env: Env; pool: Pool; redis?: { ping(): Promise<string> } | undefined; graph: GraphClient; keyring: Keyring; linkedDevices: LinkedDeviceManager; ai?: ProviderRouter | null };
 
 const UNSUPPORTED_MESSENGER_AR =
-  'واتساب Messenger الشخصي ليس له تكامل رسمي مع جهات خارجية، لذلك لا يمكن ربطه بالمنصة. استخدم واتساب للأعمال (Coexistence عبر QR).';
+  'هذا النوع غير مدعوم في مسار Meta القديم. استخدم ربط الأجهزة المرتبطة عبر QR مع العلم أنه مسار غير رسمي.';
 
 export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   const { env, pool } = deps;
   const secure = env.NODE_ENV === 'production';
+  const metaConfigured = Boolean(env.META_APP_ID && env.META_APP_SECRET && env.META_WEBHOOK_VERIFY_TOKEN && env.META_EMBEDDED_SIGNUP_CONFIG_ID);
   const app = Fastify({
     trustProxy: true, bodyLimit: 1_048_576, genReqId: () => randomUUID(),
     logger: { level: secure ? 'info' : 'debug', redact: ['req.headers.cookie', 'req.headers.authorization', 'req.headers["x-hub-signature-256"]'] },
@@ -34,6 +37,7 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   await app.register(fastifyStatic, { root: webRoot, wildcard: false });
   const auth = createAuth(pool);
   const authed = [auth.authenticate, csrfGuard];
+  app.addHook('onClose', async () => { await deps.linkedDevices.closeAll(); });
 
   app.setErrorHandler((err: { statusCode?: number } & Error, req, reply) => {
     if (err instanceof z.ZodError) return reply.code(400).send({ error: 'VALIDATION', fields: err.issues.map((i) => i.path.join('.')) });
@@ -53,12 +57,14 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   await app.register(async (scope) => {
     scope.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: WEBHOOK_MAX_BYTES + 1024 }, (_req, body, done) => done(null, body));
     const store = new PgIngestStore(pool);
-    const secrets = [env.META_APP_SECRET, ...(env.META_APP_SECRET_PREVIOUS ? [env.META_APP_SECRET_PREVIOUS] : [])];
+    const secrets = env.META_APP_SECRET ? [env.META_APP_SECRET, ...(env.META_APP_SECRET_PREVIOUS ? [env.META_APP_SECRET_PREVIOUS] : [])] : [];
     scope.get('/webhooks/whatsapp', { config: { rateLimit: false } }, async (req, reply) => {
+      if (!env.META_WEBHOOK_VERIFY_TOKEN) return reply.code(503).send('Meta webhook is not configured');
       const r = verifyWebhookChallenge(req.query as Record<string, string | string[] | undefined>, env.META_WEBHOOK_VERIFY_TOKEN);
       return r.ok ? reply.type('text/plain').send(r.challenge) : reply.code(403).send('forbidden');
     });
     scope.post('/webhooks/whatsapp', { config: { rateLimit: false } }, async (req, reply) => {
+      if (!secrets.length) return reply.code(503).send('Meta webhook is not configured');
       const out = await ingestWebhook(store, {
         rawBody: req.body as Buffer, signature256: req.headers['x-hub-signature-256'] as string | undefined, appSecrets: secrets,
         correlationId: req.id, now: new Date(), onRejected: (reason) => req.log.warn({ reason }, 'webhook rejected'),
@@ -80,22 +86,42 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   });
   app.get('/api/v1/auth/me', { preHandler: [auth.authenticate] }, async (req) => ({ ...authOf(req), sessionId: undefined }));
 
-  /* ───────── WhatsApp connections (Embedded Signup v5 + Coexistence QR) ───────── */
-  app.get('/api/v1/whatsapp/connections', { preHandler: [auth.authenticate, need('connections:read')] }, async (req) =>
-    withTenant(pool, authOf(req).tenantId, async (c) => (await c.query(
+  /* ───────── WhatsApp connections: direct linked-device QR + legacy Meta records ───────── */
+  app.get('/api/v1/whatsapp/connections', { preHandler: [auth.authenticate, need('connections:read')] }, async (req) => {
+    const a = authOf(req);
+    const rows = await withTenant(pool, a.tenantId, async (c) => (await c.query(
       `SELECT id, account_type, status, display_name, display_phone_number, quality_rating, webhook_subscribed, first_event_at, last_event_at,
               history_sync_state, history_sync_progress, last_error_code, created_at
-       FROM whatsapp_connections ORDER BY created_at DESC`)).rows)); // token columns are NEVER selected
+       FROM whatsapp_connections ORDER BY created_at DESC`)).rows);
+    await Promise.all(rows.filter((r) => r.account_type === 'WHATSAPP_LINKED_DEVICE' &&
+      ['LINKED_DEVICE_CONNECTING', 'LINKED_DEVICE_QR_PENDING', 'LINKED_DEVICE_CONNECTED', 'DEGRADED'].includes(r.status))
+      .map((r) => deps.linkedDevices.ensure(a.tenantId, r.id).catch(() => undefined)));
+    return rows;
+  });
 
   app.post('/api/v1/whatsapp/connections', { preHandler: [...authed, need('connections:manage')], config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
     const a = authOf(req);
     const body = z.object({
-      accountType: z.enum(['WHATSAPP_BUSINESS_APP_COEXISTENCE', 'WHATSAPP_BUSINESS_PLATFORM', 'WHATSAPP_MESSENGER_PERSONAL']).default('WHATSAPP_BUSINESS_APP_COEXISTENCE'),
+      accountType: z.enum(['WHATSAPP_BUSINESS_APP_COEXISTENCE', 'WHATSAPP_BUSINESS_PLATFORM', 'WHATSAPP_MESSENGER_PERSONAL', 'WHATSAPP_LINKED_DEVICE']).default('WHATSAPP_LINKED_DEVICE'),
       displayName: z.string().trim().max(80).optional(),
     }).parse(req.body ?? {});
-    if (body.accountType === 'WHATSAPP_BUSINESS_APP_COEXISTENCE' &&
-        (env.META_APP_ID === 'not-configured' || env.META_EMBEDDED_SIGNUP_CONFIG_ID === 'not-configured')) {
-      return reply.code(503).send({ error: 'META_NOT_CONFIGURED', messageAr: 'إعدادات Meta غير مكتملة: أضف META_APP_ID وMETA_EMBEDDED_SIGNUP_CONFIG_ID في Railway أولًا.' });
+    if (body.accountType === 'WHATSAPP_LINKED_DEVICE') {
+      const conn = await withTenant(pool, a.tenantId, async (c) => (await c.query(
+        `INSERT INTO whatsapp_connections (tenant_id, account_type, status, strict_qr, display_name)
+         SELECT $1, $2, 'LINKED_DEVICE_CONNECTING', true, $3 FROM tenants t WHERE t.id = $1 RETURNING id`,
+        [a.tenantId, body.accountType, body.displayName ?? null])).rows[0]);
+      if (!conn) return reply.code(404).send({ error: 'TENANT_NOT_FOUND' });
+      try {
+        await deps.linkedDevices.start(a.tenantId, conn.id, null);
+        return reply.send({ connectionId: conn.id, status: 'LINKED_DEVICE_CONNECTING', mode: 'DIRECT_LINKED_DEVICE_QR' });
+      } catch {
+        await withTenant(pool, a.tenantId, (c) => c.query(
+          `UPDATE whatsapp_connections SET status = 'FAILED', last_error_code = 'QR_SESSION_INIT_FAILED', updated_at = now() WHERE id = $1`, [conn.id]));
+        return reply.code(503).send({ error: 'QR_SESSION_INIT_FAILED', messageAr: 'تعذّر بدء جلسة QR. أعد المحاولة أو راجع سجلات الخادم دون تسجيل رمز QR.' });
+      }
+    }
+    if (['WHATSAPP_BUSINESS_APP_COEXISTENCE', 'WHATSAPP_BUSINESS_PLATFORM'].includes(body.accountType) && !metaConfigured) {
+      return reply.code(503).send({ error: 'META_NOT_CONFIGURED', messageAr: 'إعدادات Meta غير مكتملة؛ يمكن استخدام ربط QR المباشر دونها، أما مسارات WhatsApp Business القديمة فتحتاج إعدادها.' });
     }
     return withTenant(pool, a.tenantId, async (c) => {
       const initial = initialStatusFor(body.accountType);
@@ -115,7 +141,34 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
     });
   });
 
+  app.get('/api/v1/whatsapp/connections/:id/qr', { preHandler: [auth.authenticate, need('connections:manage')], config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const row = await withTenant(pool, a.tenantId, async (c) => (await c.query(
+      'SELECT account_type, status FROM whatsapp_connections WHERE id = $1', [id])).rows[0]);
+    if (!row) return reply.code(404).send({ error: 'CONNECTION_NOT_FOUND' });
+    if (row.account_type !== 'WHATSAPP_LINKED_DEVICE') return reply.code(409).send({ error: 'NOT_A_LINKED_DEVICE' });
+    if (['DISCONNECTED', 'CANCELLED', 'FAILED', 'REAUTH_REQUIRED'].includes(row.status)) {
+      return reply.header('cache-control', 'private, no-store').send({ status: row.status, qrImage: null });
+    }
+    const state = await deps.linkedDevices.qr(a.tenantId, id);
+    const qrImage = state.qr ? await QRCode.toDataURL(state.qr, { width: 280, margin: 2, errorCorrectionLevel: 'M' }) : null;
+    return reply.header('cache-control', 'private, no-store').header('pragma', 'no-cache').send({ status: state.status, qrImage });
+  });
+
+  app.delete('/api/v1/whatsapp/connections/:id', { preHandler: [...authed, need('connections:manage')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const row = await withTenant(pool, a.tenantId, async (c) => (await c.query(
+      'SELECT account_type FROM whatsapp_connections WHERE id = $1', [id])).rows[0]);
+    if (!row) return reply.code(404).send({ error: 'CONNECTION_NOT_FOUND' });
+    if (row.account_type !== 'WHATSAPP_LINKED_DEVICE') return reply.code(409).send({ error: 'UNSUPPORTED_DISCONNECT_FLOW' });
+    await deps.linkedDevices.disconnect(a.tenantId, id);
+    return reply.send({ ok: true, status: 'DISCONNECTED' });
+  });
+
   app.post('/api/v1/whatsapp/embedded-signup/complete', { preHandler: [...authed, need('connections:manage')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    if (!metaConfigured) return reply.code(503).send({ error: 'META_NOT_CONFIGURED' });
     const a = authOf(req);
     const body = z.object({ attemptId: z.uuid(), code: z.string().min(1).max(2048).nullable(), signupEvent: z.unknown() }).parse(req.body);
     const result = await completeEmbeddedSignup(
@@ -169,7 +222,7 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   });
 
   registerDashboardRoutes(app, { pool, keyring: deps.keyring, ai: deps.ai ?? null }, auth.authenticate);
-  registerAdminRoutes(app, { pool, keyring: deps.keyring, graph: deps.graph }, auth.authenticate);
+  registerAdminRoutes(app, { pool, keyring: deps.keyring, graph: deps.graph, metaConfigured }, auth.authenticate);
   app.get('/*', async (_req, reply) => reply.sendFile('index.html'));
   return app;
 }
