@@ -1,0 +1,35 @@
+/* Logical properties only (inline-start/end): the same CSS serves RTL (Arabic) and LTR (English). */
+:root { --bg:#f6f7f9; --fg:#14181f; --muted:#5b6574; --card:#fff; --line:#e3e6ec; --brand:#128c7e; --ok:#1a7f4b; --warn:#a15c00; --bad:#b42318; color-scheme: light dark; font-family: system-ui, "Segoe UI", Tahoma, "Noto Naskh Arabic", sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1318; --fg:#e8ecf2; --muted:#9aa5b5; --card:#171c24; --line:#262d38; --brand:#2bbfae; --ok:#4ad28a; --warn:#f0b34a; --bad:#ff7b72; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+main { max-inline-size: 880px; margin-inline: auto; padding: 1rem; }
+.bar { display: flex; align-items: center; gap: .5rem; } .bar h1 { margin-inline-end: auto; font-size: 1.25rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin-block: .75rem; display: grid; gap: .6rem; }
+.tabs { display: flex; gap: .5rem; } .tabs .on { background: var(--brand); color: #fff; }
+button { font: inherit; padding: .55rem .9rem; border-radius: 10px; border: 1px solid var(--brand); background: var(--brand); color: #fff; cursor: pointer; min-block-size: 44px; }
+button.ghost { background: transparent; color: var(--fg); border-color: var(--line); } button:disabled { opacity: .6; cursor: progress; }
+input { font: inherit; padding: .55rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); inline-size: 100%; min-block-size: 44px; }
+label { display: grid; gap: .25rem; color: var(--muted); }
+.list { list-style: none; padding: 0; margin: 0; display: grid; gap: .6rem; } .list li { border: 1px solid var(--line); border-radius: 10px; padding: .7rem; }
+.row { display: flex; justify-content: space-between; gap: .5rem; align-items: center; } .hint { color: var(--muted); margin: 0; } .alert { color: var(--bad); margin: 0; }
+.badge { font-size: .8rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid var(--line); }
+.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.bad { color: var(--bad); }
+.prio { border-inline-start: 5px solid var(--line); } .prio.high { border-inline-start-color: var(--warn); } .prio.critical { border-inline-start-color: var(--bad); }
+:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* v2.1 pages */
+.tabs { flex-wrap: wrap; } .tabs button { min-block-size: 40px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: .6rem; } .kpi { border: 1px solid var(--line); border-radius: 10px; padding: .6rem; display: grid; gap: .2rem; } .kpi strong { font-size: 1.5rem; }
+.bars { display: flex; align-items: flex-end; gap: 2px; block-size: 110px; } .bar { flex: 1; background: var(--brand); border-radius: 2px 2px 0 0; min-block-size: 2px; }
+.split { display: grid; gap: .75rem; grid-template-columns: 1fr; } @media (min-width: 760px) { .split { grid-template-columns: 1fr 1.4fr; } }
+.grid3 { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+textarea, select { font: inherit; padding: .55rem; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); inline-size: 100%; }
+label.inline { display: flex; align-items: center; gap: .5rem; grid-auto-flow: column; } label.inline input[type=checkbox] { inline-size: auto; min-block-size: 0; }
+.list li.sel { border-color: var(--brand); } .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: .2rem 0 0; }
+.thread { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; max-block-size: 50vh; overflow: auto; } .msg { padding: .5rem .7rem; border-radius: 12px; max-inline-size: 85%; border: 1px solid var(--line); }
+.msg.in { justify-self: start; } .msg.out { justify-self: end; background: color-mix(in srgb, var(--brand) 12%, transparent); } .msg.old { opacity: .6; } .msg p { margin: 0; white-space: pre-wrap; }
+.ok { color: var(--ok); } .bad { color: var(--bad); } code { background: var(--bg); padding: .1rem .3rem; border-radius: 6px; word-break: break-all; }
+
+a.btn { display: inline-flex; align-items: center; padding: .55rem .9rem; border-radius: 10px; border: 1px solid var(--line); color: var(--fg); text-decoration: none; min-block-size: 44px; }

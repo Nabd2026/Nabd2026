@@ -1,0 +1,45 @@
+name: ci
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { node: [24] } }   # add 26 once validated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}", cache: npm }
+      - run: npm install --no-audit --no-fund          # replace with `npm ci` once package-lock.json is committed
+      - run: npm run typecheck
+      - run: npm test                                  # unit + E2E-in-memory + SQL drift guard
+      - run: npm run eval                              # Arabic golden set: per-intent precision/recall gate
+      - run: npm audit --omit=dev --audit-level=high
+  postgres-migrations-bootstrap:                                # runs the SAME contract against the real Postgres adapter
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: nabd }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm install --no-audit --no-fund
+      - run: npm run migrate
+        env: { MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/nabd }
+      - run: npm run bootstrap
+        env:
+          MIGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/nabd
+          BOOTSTRAP_TENANT_NAME: CI tenant
+          BOOTSTRAP_ADMIN_EMAIL: admin@example.test
+          BOOTSTRAP_ADMIN_PASSWORD: CI-only-Password-123
+      # The migration/bootstrap path is exercised against real PostgreSQL; the full API/worker and Meta flows still need live integration tests.
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }

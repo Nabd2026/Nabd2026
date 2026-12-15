@@ -1,0 +1,26 @@
+# Local development: infrastructure only by default (run api/worker with `npm run dev:api` / `dev:worker`, or add --profile app).
+services:
+  db:
+    image: postgres:18
+    environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: nabd }
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d nabd"], interval: 5s, timeout: 3s, retries: 10 }
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]   # BullMQ needs noeviction
+    ports: ["6379:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 10 }
+  api:
+    profiles: ["app"]
+    build: .
+    env_file: .env
+    ports: ["3000:3000"]
+    depends_on: { db: { condition: service_healthy }, redis: { condition: service_healthy } }
+  worker:
+    profiles: ["app"]
+    build: .
+    command: ["node", "apps/worker/src/main.ts"]
+    env_file: .env
+    depends_on: { db: { condition: service_healthy }, redis: { condition: service_healthy } }
+volumes: { pgdata: {} }

@@ -1,0 +1,26 @@
+{
+  "name": "nabd-ai",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NABD AI \u2014 WhatsApp QR Edition (reference implementation)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "npm run test -w @nabd/core",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
+    "bootstrap": "node --env-file-if-exists=.env scripts/bootstrap.mjs",
+    "keys": "node scripts/gen-keys.mjs",
+    "dev:api": "node --env-file-if-exists=.env --watch apps/api/src/main.ts",
+    "dev:worker": "node --env-file-if-exists=.env --watch apps/worker/src/main.ts",
+    "dev:web": "npm run dev -w @nabd/web",
+    "build:web": "npm run build -w @nabd/web",
+    "eval": "npm run eval -w @nabd/core"
+  }
+}

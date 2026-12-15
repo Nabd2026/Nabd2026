@@ -1,0 +1,10 @@
+{
+  "name": "@nabd/db",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit -p tsconfig.json" },
+  "dependencies": { "@nabd/core": "*", "pg": "^8.13.0" },
+  "devDependencies": { "@types/node": "^24.0.0", "@types/pg": "^8.11.0", "typescript": "^6.0.0" }
+}

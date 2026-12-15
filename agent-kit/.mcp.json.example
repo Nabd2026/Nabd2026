@@ -1,0 +1,8 @@
+{
+  "_comment": "انسخه إلى .mcp.json في جذر المستودع. استخدم أقل صلاحية. لا تضع أسرارًا هنا. Neon/Supabase: افتح فرعًا معزولًا للاختبار، لا الإنتاج. Railway: قراءة أولًا والنشر بموافقة.",
+  "mcpServers": {
+    "context7": { "type": "http", "url": "https://mcp.context7.com/mcp" },
+    "railway": { "type": "http", "url": "https://mcp.railway.com/" },
+    "neon": { "type": "http", "url": "https://mcp.neon.tech/mcp" }
+  }
+}

@@ -1,0 +1,977 @@
+openapi: 3.1.0
+info:
+  title: NABD AI API
+  version: 2.0.0
+  description: 'Reference HTTP surface of the implemented routes (apps/api/src/server.ts). Browser calls are same-origin with the
+
+    `nabd_session` cookie; every state-changing call must send `x-requested-with: nabd` (CSRF defense in depth).
+
+    '
+servers:
+- url: https://nabd.example.com
+tags:
+- name: ops
+- name: webhook
+- name: auth
+- name: whatsapp
+- name: cards
+- name: dashboard
+paths:
+  /health:
+    get:
+      tags:
+      - ops
+      summary: Liveness
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+  /ready:
+    get:
+      tags:
+      - ops
+      summary: Readiness (Postgres + Redis)
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '503':
+          description: Dependency down
+  /webhooks/whatsapp:
+    get:
+      tags:
+      - webhook
+      summary: Meta verification handshake
+      parameters:
+      - name: hub.mode
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - subscribe
+      - name: hub.verify_token
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: hub.challenge
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._~-]{1,256}$
+      responses:
+        '200':
+          description: Echoes hub.challenge (text/plain)
+          content:
+            text/plain:
+              schema:
+                type: string
+        '403':
+          description: Bad token or mode
+    post:
+      tags:
+      - webhook
+      summary: Receive Meta events (raw bytes, HMAC verified before any write)
+      description: Answers exactly 200 after the event and its outbox row commit in one transaction; 500 on storage failure so Meta retries (up
+        to 7 days).
+      parameters:
+      - name: X-Hub-Signature-256
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^sha256=[a-fA-F0-9]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Stored (also for duplicates)
+        '401':
+          description: Invalid signature (nothing persisted)
+        '413':
+          description: Payload larger than 3 MB
+        '500':
+          description: Storage unavailable (retry)
+  /api/v1/auth/login:
+    post:
+      tags:
+      - auth
+      summary: Sign in (rate limited 10/min, generic failure, lockout after 5 failures)
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - email
+              - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  maxLength: 256
+      responses:
+        '200':
+          description: Sets HttpOnly SameSite=Strict cookie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  role:
+                    $ref: '#/components/schemas/Role'
+        '401':
+          description: INVALID_CREDENTIALS
+  /api/v1/auth/logout:
+    post:
+      tags:
+      - auth
+      summary: Revoke the current session
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      responses:
+        '200':
+          description: OK
+  /api/v1/auth/me:
+    get:
+      tags:
+      - auth
+      summary: Current identity
+      security:
+      - session: []
+      responses:
+        '200':
+          description: OK
+        '401':
+          description: Unauthenticated
+  /api/v1/whatsapp/connections:
+    get:
+      tags:
+      - whatsapp
+      summary: List connections (never returns token columns). Permission connections:read
+      security:
+      - session: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Connection'
+    post:
+      tags:
+      - whatsapp
+      summary: Create a connection + a single-use Embedded Signup attempt (15 min). Permission connections:manage
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accountType:
+                  type: string
+                  enum:
+                  - WHATSAPP_BUSINESS_APP_COEXISTENCE
+                  - WHATSAPP_BUSINESS_PLATFORM
+                  - WHATSAPP_MESSENGER_PERSONAL
+                  default: WHATSAPP_BUSINESS_APP_COEXISTENCE
+                displayName:
+                  type: string
+                  maxLength: 80
+      responses:
+        '200':
+          description: Launch configuration (or UNSUPPORTED_OFFICIAL_INTEGRATION for personal Messenger, which is modelled but never connectable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionLaunch'
+  /api/v1/whatsapp/embedded-signup/complete:
+    post:
+      tags:
+      - whatsapp
+      summary: Finish Embedded Signup v5 (server re-validates everything; QR gate runs before the code is exchanged)
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - attemptId
+              - code
+              - signupEvent
+              properties:
+                attemptId:
+                  type: string
+                  format: uuid
+                code:
+                  type:
+                  - string
+                  - 'null'
+                signupEvent: {}
+      responses:
+        '200':
+          description: Connected
+          status VERIFYING (ACTIVE only after the first real event): null
+        '422':
+          description: 'Rejected: ATTEMPT_* | OFFICIAL_QR_NOT_AVAILABLE | CANCELLED | FAILED | AMBIGUOUS_ACCOUNTS | META_ERROR'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupFailure'
+  /api/v1/live-cards:
+    get:
+      tags:
+      - cards
+      summary: Recent live cards (identifiers masked without pii:read)
+      security:
+      - session: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Card'
+  /api/v1/live-cards/{id}/handle:
+    post:
+      tags:
+      - cards
+      summary: Mark handled. Permission conversations:write
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/Csrf'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+  /api/v1/stream:
+    get:
+      tags:
+      - cards
+      summary: Server-Sent Events (event `card`, `id` = monotonic seq; resume with Last-Event-ID)
+      security:
+      - session: []
+      responses:
+        '200':
+          description: text/event-stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /api/v1/overview:
+    get:
+      summary: Dashboard summary (messages, cards, hourly in tenant time, top intents, response percentiles). Permission conversations:read
+      security: &id001
+      - session: []
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - name: days
+        in: query
+        schema:
+          type: integer
+      tags:
+      - dashboard
+  /api/v1/conversations:
+    get:
+      summary: Conversations with masked identity, redacted last text and 24h window state. Permission conversations:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      tags:
+      - dashboard
+  /api/v1/conversations/{id}/messages:
+    get:
+      summary: Messages of a conversation (history is flagged). Permission conversations:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: before
+        in: query
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      tags:
+      - dashboard
+  /api/v1/rules:
+    get:
+      summary: List rules with current version hash and test report. Permission rules:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      tags:
+      - dashboard
+    post:
+      summary: Create a rule/radar version (validated, never active). Permission rules:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - &id002
+        $ref: '#/components/parameters/Csrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/rules/dry-run:
+    post:
+      summary: 'Dry-run: what WOULD happen for a text (keyword explanation, DSL trace, action gating). Permission rules:write'
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/rules/{id}/activate:
+    post:
+      summary: Activate on the exact version hash the reviewer saw (409 EDITED_AFTER_REVIEW otherwise); radar also passes the test gate. Permission
+        rules:activate (admin)
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/rules/{id}/pause:
+    post:
+      summary: Pause an active rule. Permission rules:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      tags:
+      - dashboard
+  /api/v1/radar/draft:
+    post:
+      summary: Ask the model to DRAFT a rule from a description; returns draft + automatic test report; saves nothing. Permission radar:draft
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/radar:
+    post:
+      summary: Save a re-validated draft as a TESTING radar authored by AI (a human must activate it). Permission radar:draft
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/outbound:
+    get:
+      summary: List outbound messages (content redacted without pii:read). Permission conversations:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+      tags:
+      - dashboard
+    post:
+      summary: Create a human message; response includes the policy preview (why it would be blocked). Permission conversations:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/outbound/{id}/approve:
+    post:
+      summary: Approve the exact content seen (contentSha256Seen); 409 on stale content. Permission outbound:approve (admin)
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/outbound/{id}/cancel:
+    post:
+      summary: Cancel an unsent message. Permission conversations:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      tags:
+      - dashboard
+  /api/v1/settings:
+    get:
+      summary: Tenant settings. Permission connections:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      tags:
+      - dashboard
+    patch:
+      summary: Update settings (outbound/AI mode are admin-only; keys-only audit). Permission settings:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/webhook-endpoints:
+    get:
+      summary: List notification endpoints. Permission settings:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      tags:
+      - dashboard
+    post:
+      summary: Add an endpoint (SSRF-validated); the signing secret is returned ONCE. Permission settings:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      tags:
+      - dashboard
+  /api/v1/webhook-endpoints/{id}:
+    delete:
+      summary: Delete an endpoint. Permission settings:write
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - *id002
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      tags:
+      - dashboard
+  /api/v1/audit:
+    get:
+      summary: Append-only audit log (tenant). Permission audit:read
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      tags:
+      - dashboard
+  /api/v1/system/status:
+    get:
+      summary: Connection health + platform aggregates (workers alive, outbox lag). Permission system:monitor
+      security: *id001
+      responses:
+        '200':
+          description: OK
+      tags:
+      - dashboard
+  /api/v1/whatsapp/connections/{id}/templates/sync:
+    post:
+      summary: Sync Meta message templates (only APPROVED are sendable). Permission connections:manage
+      security: &id003
+      - session: []
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - &id004
+        $ref: '#/components/parameters/Csrf'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/v1/templates:
+    get:
+      summary: Templates of a connection. Permission conversations:read
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - name: connectionId
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/v1/export/cards.csv:
+    get:
+      summary: CSV of live cards (masked unless pii=1 and pii:read; audited; capped at 50k rows, x-truncated header). Permission messages:export
+        (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            text/csv:
+              schema:
+                type: string
+      parameters:
+      - name: days
+        in: query
+        schema:
+          type: integer
+      - name: pii
+        in: query
+        schema:
+          type: string
+  /api/v1/export/messages.csv:
+    get:
+      summary: CSV of messages (same rules). Permission messages:export (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            text/csv:
+              schema:
+                type: string
+      parameters:
+      - name: days
+        in: query
+        schema:
+          type: integer
+      - name: pii
+        in: query
+        schema:
+          type: string
+  /api/v1/users:
+    get:
+      summary: List users. Permission users:manage (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      summary: Create a user; the temporary password is returned ONCE. Permission users:manage (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - *id004
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/users/{id}/role:
+    post:
+      summary: Change role (never demote yourself or the last admin). Permission users:manage (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - *id004
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+  /api/v1/users/{id}/deactivate:
+    post:
+      summary: Deactivate and revoke sessions (never yourself or the last admin). Permission users:manage (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - *id004
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/v1/users/{id}/reset-password:
+    post:
+      summary: Reset to a new one-time temporary password and revoke sessions. Permission users:manage (admin)
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - *id004
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /api/v1/auth/change-password:
+    post:
+      summary: Change your own password (other sessions are revoked). Permission authenticated
+      security: *id003
+      tags:
+      - dashboard
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+      parameters:
+      - *id004
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: nabd_session
+  parameters:
+    Csrf:
+      name: x-requested-with
+      in: header
+      required: true
+      schema:
+        type: string
+        enum:
+        - nabd
+  schemas:
+    Ok:
+      type: object
+      properties:
+        ok:
+          type: boolean
+    Role:
+      type: string
+      enum:
+      - ADMIN
+      - OPERATOR
+      - VIEWER
+    Connection:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        account_type:
+          type: string
+        status:
+          type: string
+          description: One of the 21 ConnectionStatus values
+        display_phone_number:
+          type:
+          - string
+          - 'null'
+        webhook_subscribed:
+          type: boolean
+        history_sync_state:
+          type: string
+          enum:
+          - NONE
+          - REQUESTED
+          - IN_PROGRESS
+          - COMPLETE
+          - DECLINED
+        last_error_code:
+          type:
+          - string
+          - 'null'
+    ConnectionLaunch:
+      type: object
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        attemptId:
+          type: string
+          format: uuid
+        expiresAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+        messageAr:
+          type: string
+        launch:
+          type: object
+          properties:
+            appId:
+              type: string
+            configId:
+              type: string
+            graphVersion:
+              type: string
+              example: v26.0
+            extras:
+              type: object
+    SignupFailure:
+      type: object
+      properties:
+        ok:
+          const: false
+        reason:
+          type: string
+        messageAr:
+          type: string
+    Card:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+        priority:
+          type: string
+          enum:
+          - LOW
+          - MEDIUM
+          - HIGH
+          - CRITICAL
+        intent:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+          enum:
+          - NEW
+          - SEEN
+          - HANDLED
+          - DISMISSED
+        text:
+          type: string
+          description: PII-redacted for roles without pii:read
+        contact:
+          type: object
+          properties:
+            masked:
+              type: string
