@@ -36,6 +36,8 @@ export class LinkedDeviceManager {
   readonly #keyring: Keyring;
   readonly #sessions = new Map<string, Entry>();
   readonly #starting = new Map<string, Promise<Snapshot>>();
+  readonly #reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #reconnectAttempts = new Map<string, number>();
   readonly #logger = pino({ level: 'silent' });
 
   constructor(pool: Pool, keyring: Keyring) {
@@ -45,6 +47,16 @@ export class LinkedDeviceManager {
 
   async ensure(tenantId: string, connectionId: string): Promise<Snapshot> {
     return this.start(tenantId, connectionId);
+  }
+
+  /** Restore all non-terminal linked-device sessions for one tenant after an API restart. */
+  async restoreTenant(tenantId: string): Promise<void> {
+    const rows = (await withTenant(this.#pool, tenantId, (c) => c.query(
+      `SELECT id FROM whatsapp_connections
+       WHERE account_type = 'WHATSAPP_LINKED_DEVICE'
+         AND status NOT IN ('DISCONNECTED', 'CANCELLED', 'FAILED', 'REAUTH_REQUIRED')`,
+    ))).rows as { id: string }[];
+    await Promise.all(rows.map(({ id }) => this.ensure(tenantId, id).catch(() => undefined)));
   }
 
   start(tenantId: string, connectionId: string, existingEnvelope?: Envelope | null): Promise<Snapshot> {
@@ -62,6 +74,11 @@ export class LinkedDeviceManager {
 
   async #start(tenantId: string, connectionId: string, existingEnvelope?: Envelope | null): Promise<Snapshot> {
     const key = sessionKey(tenantId, connectionId);
+    const reconnectTimer = this.#reconnectTimers.get(key);
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      this.#reconnectTimers.delete(key);
+    }
     const saved = existingEnvelope === undefined ? await this.#loadEnvelope(tenantId, connectionId) : existingEnvelope;
     const keyMap = new Map<string, Map<string, unknown>>();
     let creds = initAuthCreds();
@@ -74,7 +91,7 @@ export class LinkedDeviceManager {
         creds = parsed.creds;
         for (const [type, records] of parsed.records) keyMap.set(type, new Map(records));
       } catch {
-        await this.#setStatus(tenantId, connectionId, 'REAUTH_REQUIRED', null, 'AUTH_STATE_UNAVAILABLE');
+        await this.#setStatus(tenantId, connectionId, 'REAUTH_REQUIRED', null, null, null, 'AUTH_STATE_UNAVAILABLE');
         throw new Error('LINKED_DEVICE_AUTH_UNAVAILABLE');
       }
     }
@@ -137,7 +154,7 @@ export class LinkedDeviceManager {
     entry = { key, tenantId, connectionId, socket, snapshot: { status: 'LINKED_DEVICE_CONNECTING', qr: null }, qrIssuedAt: null, qrTimer: null, stopped: false, saveChain: Promise.resolve() };
     this.#sessions.set(key, entry);
     try {
-      await this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_CONNECTING', null, null);
+      await this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_CONNECTING', null, null, null, null);
     } catch (error) {
       entry.stopped = true;
       this.#sessions.delete(key);
@@ -163,16 +180,18 @@ export class LinkedDeviceManager {
           entry.qrTimer = null;
         }, 60_000);
         entry.qrTimer.unref();
-        void this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_QR_PENDING', null, null)
+        void this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_QR_PENDING', null, null, null, null)
           .catch(() => this.#markFailure(entry, 'STATUS_SAVE_FAILED'));
       }
       if (update.connection === 'open') {
         const jid = socket.user?.id ?? creds.me?.id ?? null;
         entry.snapshot = { status: 'LINKED_DEVICE_CONNECTED', qr: null };
+        this.#reconnectAttempts.delete(key);
         if (entry.qrTimer) clearTimeout(entry.qrTimer);
         entry.qrTimer = null;
         entry.qrIssuedAt = null;
-        void Promise.all([persist(), this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_CONNECTED', jid, null)])
+        const phone = jid && jid.endsWith('@s.whatsapp.net') ? jid.slice(0, jid.indexOf('@')) : null;
+        void Promise.all([persist(), this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_CONNECTED', jid, phone, socket.user?.name ?? null, null)])
           .catch(() => this.#markFailure(entry, 'AUTH_STATE_SAVE_FAILED'));
       }
       if (update.connection === 'close') {
@@ -183,8 +202,9 @@ export class LinkedDeviceManager {
         const status: Status = loggedOut ? 'REAUTH_REQUIRED' : 'DEGRADED';
         void entry.saveChain
           .catch(() => undefined)
-          .then(() => this.#setStatus(tenantId, connectionId, status, null, loggedOut ? 'SESSION_LOGGED_OUT' : 'SESSION_DISCONNECTED'))
+          .then(() => this.#setStatus(tenantId, connectionId, status, null, null, null, loggedOut ? 'SESSION_LOGGED_OUT' : 'SESSION_DISCONNECTED'))
           .then(() => loggedOut ? this.#clearAuth(tenantId, connectionId) : undefined)
+          .then(() => loggedOut ? undefined : this.#scheduleReconnect(tenantId, connectionId))
           .catch(() => this.#markFailure(entry, 'STATUS_SAVE_FAILED'));
       }
     });
@@ -204,8 +224,29 @@ export class LinkedDeviceManager {
     return entry?.snapshot ?? { status: 'DEGRADED', qr: null };
   }
 
+  /** Force a fresh QR without allowing the previous socket or credentials to survive. */
+  async refreshQr(tenantId: string, connectionId: string): Promise<Snapshot> {
+    const key = sessionKey(tenantId, connectionId);
+    const timer = this.#reconnectTimers.get(key);
+    if (timer) { clearTimeout(timer); this.#reconnectTimers.delete(key); }
+    const entry = this.#sessions.get(key);
+    if (entry) {
+      entry.stopped = true;
+      this.#removeSession(entry);
+      await entry.saveChain.catch(() => undefined);
+      entry.socket.end(new Error('QR_REFRESH'));
+    }
+    this.#reconnectAttempts.delete(key);
+    await this.#clearAuth(tenantId, connectionId);
+    await this.#setStatus(tenantId, connectionId, 'LINKED_DEVICE_CONNECTING', null, null, null, null);
+    return this.start(tenantId, connectionId, null);
+  }
+
   async disconnect(tenantId: string, connectionId: string): Promise<void> {
     const key = sessionKey(tenantId, connectionId);
+    const timer = this.#reconnectTimers.get(key);
+    if (timer) { clearTimeout(timer); this.#reconnectTimers.delete(key); }
+    this.#reconnectAttempts.delete(key);
     const entry = this.#sessions.get(key);
     if (entry) {
       entry.stopped = true;
@@ -214,10 +255,12 @@ export class LinkedDeviceManager {
       await entry.socket.logout().catch(() => undefined);
     }
     await this.#clearAuth(tenantId, connectionId);
-    await this.#setStatus(tenantId, connectionId, 'DISCONNECTED', null, null);
+    await this.#setStatus(tenantId, connectionId, 'DISCONNECTED', null, null, null, null);
   }
 
   async closeAll(): Promise<void> {
+    for (const timer of this.#reconnectTimers.values()) clearTimeout(timer);
+    this.#reconnectTimers.clear();
     const entries = [...this.#sessions.values()];
     for (const entry of entries) {
       entry.stopped = true;
@@ -238,14 +281,14 @@ export class LinkedDeviceManager {
     return row.linked_device_auth_enc;
   }
 
-  async #setStatus(tenantId: string, connectionId: string, status: Status, jid: string | null, error: string | null): Promise<void> {
+  async #setStatus(tenantId: string, connectionId: string, status: Status, jid: string | null, phone: string | null, name: string | null, error: string | null): Promise<void> {
     await withTenant(this.#pool, tenantId, (c) => c.query(
       `UPDATE whatsapp_connections SET status = $2, linked_device_jid = $3,
-         display_phone_number = NULL,
+         display_phone_number = $4, display_name = COALESCE($5, display_name),
          linked_device_connected_at = CASE WHEN $2 = 'LINKED_DEVICE_CONNECTED' THEN now() ELSE NULL END,
-         last_error_code = $4, updated_at = now()
+         last_error_code = $6, updated_at = now()
        WHERE id = $1 AND account_type = 'WHATSAPP_LINKED_DEVICE'`,
-      [connectionId, status, jid, error],
+      [connectionId, status, jid, phone, name, error],
     )).then(() => undefined);
   }
 
@@ -269,6 +312,23 @@ export class LinkedDeviceManager {
     if (entry.stopped) return;
     entry.snapshot = { status: 'FAILED', qr: null };
     this.#removeSession(entry);
-    void this.#setStatus(entry.tenantId, entry.connectionId, 'FAILED', null, code);
+    void this.#setStatus(entry.tenantId, entry.connectionId, 'FAILED', null, null, null, code);
+  }
+
+  #scheduleReconnect(tenantId: string, connectionId: string): void {
+    const key = sessionKey(tenantId, connectionId);
+    if (this.#reconnectTimers.has(key) || this.#starting.has(key) || this.#sessions.has(key)) return;
+    const attempt = (this.#reconnectAttempts.get(key) ?? 0) + 1;
+    this.#reconnectAttempts.set(key, attempt);
+    const delay = Math.min(60_000, 1_000 * 2 ** Math.min(attempt - 1, 6));
+    const timer = setTimeout(() => {
+      this.#reconnectTimers.delete(key);
+      void this.start(tenantId, connectionId).catch(() => {
+        void this.#setStatus(tenantId, connectionId, 'DEGRADED', null, null, null, 'RECONNECT_FAILED')
+          .then(() => this.#scheduleReconnect(tenantId, connectionId));
+      });
+    }, delay);
+    timer.unref();
+    this.#reconnectTimers.set(key, timer);
   }
 }

@@ -37,6 +37,9 @@ export function ConnectWhatsApp({ locale }: { locale: Locale }) {
       }
       setLinkStatus(r.data.status);
       setQrImage(r.data.qrImage);
+      if (r.data.status === 'LINKED_DEVICE_QR_PENDING' && !r.data.qrImage) {
+        setMsg(t(locale, 'qrExpired'));
+      }
       if (r.data.status === 'LINKED_DEVICE_CONNECTED') {
         setMsg(t(locale, 'qrConnected'));
         setLinkingId(null);
@@ -84,6 +87,17 @@ export function ConnectWhatsApp({ locale }: { locale: Locale }) {
     void refresh();
   }
 
+  async function refreshQr(id: string) {
+    setBusy(true);
+    setMsg(null);
+    const r = await api<{ status?: string }>(`/api/v1/whatsapp/connections/${id}/qr/refresh`, { method: 'POST' });
+    if (!r.ok) { setMsg(t(locale, 'failed')); setBusy(false); return; }
+    setLinkStatus(r.data.status ?? 'LINKED_DEVICE_CONNECTING');
+    setQrImage(null);
+    setMsg(null);
+    setBusy(false);
+  }
+
   async function syncTpl(id: string) {
     const r = await api<{ fetched?: number }>(`/api/v1/whatsapp/connections/${id}/templates/sync`, { method: 'POST' });
     setMsg(r.ok ? `${t(locale, 'synced')}: ${r.data.fetched ?? 0}` : t(locale, 'failed'));
@@ -100,8 +114,9 @@ export function ConnectWhatsApp({ locale }: { locale: Locale }) {
       {linkingId && (
         <div className="card" aria-live="polite">
           <h3>{t(locale, 'qrWaiting')}</h3>
-          {qrImage ? <img src={qrImage} alt={t(locale, 'qrImageAlt')} width="280" height="280" /> : <p>{t(locale, 'connecting')}</p>}
+          {qrImage ? <img src={qrImage} alt={t(locale, 'qrImageAlt')} width="280" height="280" /> : <p>{linkStatus === 'LINKED_DEVICE_QR_PENDING' ? t(locale, 'qrExpired') : t(locale, 'connecting')}</p>}
           <p className="hint">{linkStatus === 'LINKED_DEVICE_QR_PENDING' ? t(locale, 'qrScanNow') : t(locale, 'connecting')}</p>
+          <button disabled={busy} onClick={() => { void refreshQr(linkingId); }}>{t(locale, 'qrRefresh')}</button>
           <button className="ghost" onClick={() => { void disconnect(linkingId); }}>{t(locale, 'cancel')}</button>
         </div>
       )}

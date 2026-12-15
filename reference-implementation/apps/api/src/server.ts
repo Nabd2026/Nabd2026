@@ -89,13 +89,13 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
   /* ───────── WhatsApp connections: direct linked-device QR + legacy Meta records ───────── */
   app.get('/api/v1/whatsapp/connections', { preHandler: [auth.authenticate, need('connections:read')] }, async (req) => {
     const a = authOf(req);
+    // The API role is tenant-scoped; restoring here is deliberately bounded to the
+    // authenticated tenant rather than using a cross-tenant system query.
+    await deps.linkedDevices.restoreTenant(a.tenantId).catch(() => undefined);
     const rows = await withTenant(pool, a.tenantId, async (c) => (await c.query(
       `SELECT id, account_type, status, display_name, display_phone_number, quality_rating, webhook_subscribed, first_event_at, last_event_at,
               history_sync_state, history_sync_progress, last_error_code, created_at
        FROM whatsapp_connections ORDER BY created_at DESC`)).rows);
-    await Promise.all(rows.filter((r) => r.account_type === 'WHATSAPP_LINKED_DEVICE' &&
-      ['LINKED_DEVICE_CONNECTING', 'LINKED_DEVICE_QR_PENDING', 'LINKED_DEVICE_CONNECTED', 'DEGRADED'].includes(r.status))
-      .map((r) => deps.linkedDevices.ensure(a.tenantId, r.id).catch(() => undefined)));
     return rows;
   });
 
@@ -154,6 +154,18 @@ export async function buildServer(deps: ApiDeps): Promise<FastifyInstance> {
     const state = await deps.linkedDevices.qr(a.tenantId, id);
     const qrImage = state.qr ? await QRCode.toDataURL(state.qr, { width: 280, margin: 2, errorCorrectionLevel: 'M' }) : null;
     return reply.header('cache-control', 'private, no-store').header('pragma', 'no-cache').send({ status: state.status, qrImage });
+  });
+
+  app.post('/api/v1/whatsapp/connections/:id/qr/refresh', { preHandler: [...authed, need('connections:manage')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const row = await withTenant(pool, a.tenantId, async (c) => (await c.query(
+      `SELECT account_type, status FROM whatsapp_connections WHERE id = $1`, [id])).rows[0]);
+    if (!row) return reply.code(404).send({ error: 'CONNECTION_NOT_FOUND' });
+    if (row.account_type !== 'WHATSAPP_LINKED_DEVICE') return reply.code(409).send({ error: 'NOT_A_LINKED_DEVICE' });
+    if (['LINKED_DEVICE_CONNECTED'].includes(row.status)) return reply.code(409).send({ error: 'ALREADY_CONNECTED' });
+    const state = await deps.linkedDevices.refreshQr(a.tenantId, id);
+    return reply.send({ status: state.status, refreshed: true });
   });
 
   app.delete('/api/v1/whatsapp/connections/:id', { preHandler: [...authed, need('connections:manage')], config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
